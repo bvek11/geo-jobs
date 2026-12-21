@@ -444,7 +444,7 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
         empty.appendChild(document.createTextNode("Nothing new was posted by the tracked sources in the past 7 days."));
       }
     }
-    var hidden = state.jobs.length - where.outside;
+    var hidden = where.all - where.outside;
     $("count").textContent = state.jobs.length
       ? "Showing " + list.length + " of " + state.jobs.length + " roles" +
         (state.where !== "all" && hidden > 0 ? " · " + hidden + " based only in the Americas are hidden" : "")
