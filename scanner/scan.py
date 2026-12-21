@@ -39,6 +39,7 @@ WINDOW_DAYS = int(os.environ.get("WINDOW_DAYS", "7"))
 BIG_EMPLOYER = 25          # above this many openings, keep only geo/data roles
 STATE_KEEP_DAYS = 120      # forget URLs not seen for this long
 TIMEOUT = 25
+BUDGET_MIN = float(os.environ.get("SCAN_BUDGET_MIN", "40"))   # stop the browser pass after this
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/126.0 Safari/537.36")
 
@@ -569,9 +570,9 @@ class Browser:
             page = ctx.new_page()
             requested = []
             page.on("request", lambda req: requested.append(req.url))
-            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
             try:
-                page.wait_for_load_state("networkidle", timeout=15000)
+                page.wait_for_load_state("networkidle", timeout=8000)
             except Exception:
                 pass
             content = page.content()
@@ -640,7 +641,7 @@ def scan_page(url, browser, depth=0):
         if jobs:
             return "Career page (rendered)", jobs, None
         if depth == 0:
-            for link in career_links(soup, url):
+            for link in career_links(soup, url)[:2]:
                 s, j, n = scan_page(link, browser, depth=1)
                 if j:
                     return s, j, None
@@ -700,6 +701,7 @@ def main():
     seen = state.get("seen", {})
     first_run = not seen
 
+    t0 = time.time()
     print(f"Scanning {len(employers)} career pages", file=sys.stderr)
     browser = Browser()
     # network work in a thread pool; browser use is serialised by doing a second pass
@@ -708,10 +710,15 @@ def main():
     with cf.ThreadPoolExecutor(max_workers=8) as pool:
         reports = list(pool.map(lambda e: scan_employer(e, overrides, no_browser), employers))
     # second pass with a real browser for the pages that gave nothing
-    for i, rep in enumerate(reports):
-        if rep["status"] == "failed" or (rep["status"] == "ok" and rep["found"] == 0 and rep["source"] == "Career page"):
-            if browser.ok:
-                reports[i] = scan_employer(employers[i], overrides, browser)
+    retry = [i for i, r in enumerate(reports) if r["status"] == "failed"]
+    print(f"Plain pass took {time.time() - t0:.0f}s; {len(retry)} pages go to the browser", file=sys.stderr)
+    for i in retry:
+        if not browser.ok:
+            break
+        if time.time() - t0 > BUDGET_MIN * 60:
+            print("Time budget used up; remaining pages are retried tomorrow", file=sys.stderr)
+            break
+        reports[i] = scan_employer(employers[i], overrides, browser)
     browser.close()
 
     jobs = []
