@@ -1,0 +1,7 @@
+{
+  "_comment": "Per-employer settings, keyed by the name in jobs.json 'manual'. url: scan this page instead; skip: reason not to scan; keep_all: keep every role even for big employers.",
+  "NASA": {"skip": "US federal roles only (USAJobs), outside your preferred regions"},
+  "NOAA": {"skip": "US federal roles only (USAJobs), outside your preferred regions"},
+  "USGS": {"skip": "US federal roles only (USAJobs), outside your preferred regions"},
+  "NGA (Geospatial Intelligence)": {"skip": "US intelligence roles, US citizens in the US only"}
+}
