@@ -498,6 +498,16 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
     return li;
   }
 
+  function friendlyNote(note) {
+    if (!note) return "";
+    if (/^(ConnectionError|ConnectTimeout|ReadTimeout|SSLError|ProxyError|Timeout)/.test(note)) return "The site did not respond to the scanner";
+    if (/^HTTPError: (401|403)/.test(note)) return "The site refused the scanner";
+    if (/^HTTPError: 404/.test(note)) return "This careers link seems to be broken";
+    if (/^HTTPError/.test(note)) return "The site returned an error";
+    if (/^Page read, but no job/.test(note)) return "Page opens, but the scanner could not find a job list on it";
+    return note;
+  }
+
   function showScan(data, scan) {
     var manual = data.manual || [];
     var reports = (scan && scan.employers) || [];
@@ -523,9 +533,11 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
       var ul = el("ul", "scan-list");
       ok.sort(function (a, b) { return (b.kept || 0) - (a.kept || 0) || a.name.localeCompare(b.name); });
       ok.forEach(function (r) {
-        ul.appendChild(linkItem(r.name, r.url,
-          plural(r.found || 0, "opening") + (r.found > r.kept ? ", " + r.kept + " relevant" : "") +
-          (r.source ? " · " + r.source : "")));
+        var system = (r.source || "").replace(/\s*\(.*$/, "").replace(/ via browser.*$/, "");
+        ul.appendChild(linkItem(r.name, r.url, system === "No openings listed"
+          ? "No openings right now"
+          : plural(r.found || 0, "opening") + (r.found > r.kept ? ", " + r.kept + " relevant to you" : "") +
+            (system ? " · read from " + (system === "Career page" ? "the page" : system) : "")));
       });
       skipped.forEach(function (r) { ul.appendChild(linkItem(r.name, r.url, "Not scanned: " + r.note)); });
       body.appendChild(ul);
@@ -538,7 +550,7 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
       byHand.sort(function (a, b) { return a.name.localeCompare(b.name); });
       byHand.forEach(function (m) {
         var r = byName[m.name];
-        list.appendChild(linkItem(m.name, m.url, r && r.note ? r.note : ""));
+        list.appendChild(linkItem(m.name, m.url, r && r.note ? friendlyNote(r.note) : ""));
       });
       if (reports.length) {
         $("manual-why").textContent = "The scanner could not read openings from these pages in its latest run, so check them yourself. They are retried every day.";
