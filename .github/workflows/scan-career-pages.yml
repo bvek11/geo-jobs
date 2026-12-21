@@ -24,20 +24,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: scanner/requirements.txt
 
       - name: Install
+        run: pip install -r scanner/requirements.txt
+
+      - name: Install browser
+        id: browser
+        continue-on-error: true
         run: |
-          pip install -r scanner/requirements.txt
-          python -m playwright install --with-deps chromium
+          for i in 1 2 3; do
+            python -m playwright install --with-deps chromium && exit 0
+            sleep $((i * 20))
+          done
+          exit 1
 
       - name: Scan
+        env:
+          # without a browser the scan still reads every page it can as plain HTML
+          NO_BROWSER: ${{ steps.browser.outcome == 'success' && '0' || '1' }}
         run: python scanner/scan.py
 
       - name: Commit results
