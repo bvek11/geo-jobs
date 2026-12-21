@@ -624,7 +624,8 @@ SINGULAR_ROLE_RE = re.compile(
     r"expert|technician|designer|intern|lead|director|coordinator|advisor|adviseur|surveyor|head)\b", re.I)
 JUNK_TITLE_RE = re.compile(r"(inloggen|log ?in|sign ?in|register|secondment of experts|open positions \d{4}|"
                            r"^phd\b.*\b(engd|jobs)|programme for|^internships?$|unsolicited|spontaneous|"
-                           r"job alert|talent (pool|community))", re.I)
+                           r"job alert|talent (pool|community)|merit-based|^phd (and|&) post-?docs?$|recruitment (policy|process)$|"
+                           r"^(working|life) at\b|^how (we|to) (hire|apply))", re.I)
 JUNK_URL_RE = re.compile(r"(login|saml|signin|/top-roles/|/students?/|/graduates?/$|/faq|/benefits|/life-at|"
                          r"/our-people|/culture|/why-)", re.I)
 NO_OPENINGS_RE = re.compile(
