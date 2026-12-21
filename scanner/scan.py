@@ -385,6 +385,92 @@ def ats_zoho(host, path):
     return out
 
 
+def ats_rippling(slug):
+    data = get(f"https://ats.rippling.com/api/v2/board/{slug}/jobs", params={"page": 0, "pageSize": 200}).json()
+    items = data.get("items") if isinstance(data, dict) else data
+    out = []
+    for j in items or []:
+        locs = j.get("locations") or j.get("workLocations") or []
+        names = [l.get("name") if isinstance(l, dict) else str(l) for l in locs]
+        out.append(job(j.get("name") or j.get("title"),
+                       j.get("url") or f"https://ats.rippling.com/{slug}/jobs/{j.get('id')}",
+                       "; ".join(filter(None, names)), j.get("createdOn") or ""))
+    return out
+
+
+def ats_oracle(host, site):
+    """Oracle Recruiting Cloud (hcmUI/CandidateExperience)."""
+    url = (f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true"
+           f"&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber={site},"
+           f"limit=200,sortBy=POSTING_DATES_DESC")
+    data = get(url, headers={"Accept": "application/json"}).json()
+    out = []
+    for item in data.get("items", []):
+        for j in item.get("requisitionList", []):
+            locs = [j.get("PrimaryLocation", "")] + [l.get("Name", "") for l in j.get("secondaryLocations") or []]
+            out.append(job(j.get("Title"),
+                           f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{j.get('Id')}",
+                           "; ".join(filter(None, locs)), j.get("PostedDate"),
+                           True if "remote" in (j.get("WorkplaceType") or "").lower() else None))
+    return out
+
+
+GEO_SEARCH_TERMS = ["GIS", "geospatial", "remote sensing", "earth observation", "satellite", "SAR",
+                    "lidar", "mapping", "survey", "hydrographic", "data scientist"]
+
+
+def _phenom_jobs(text):
+    m = re.search(r"phApp\.ddo\s*=\s*(\{.*?\});\s*(?:phApp|</script>)", text, re.S)
+    if not m:
+        return None, 0
+    try:
+        ddo = json.loads(m.group(1))
+    except ValueError:
+        return None, 0
+    block = (ddo.get("eagerLoadRefineSearch") or {})
+    return (block.get("data") or {}).get("jobs") or [], block.get("totalHits") or 0
+
+
+def ats_phenom(base):
+    """Phenom People career sites (careers.example.com/global/en/...)."""
+    def page(params):
+        r = get(f"{base}/search-results", params=params)
+        return _phenom_jobs(r.text)
+
+    def conv(j):
+        loc = j.get("location") or j.get("cityStateCountry") or "; ".join(j.get("multi_location") or [])
+        return job(j.get("title"), f"{base}/job/{j.get('jobSeqNo') or j.get('jobId')}",
+                   loc, j.get("postedDate") or j.get("dateCreated"),
+                   True if "remote" in json.dumps(j.get("workLocationType") or j.get("type") or "").lower() else None)
+
+    jobs, total = page({"from": 0, "s": 1})
+    if jobs is None:
+        raise ValueError("no Phenom data")
+    out = {}
+    if total <= 120:
+        offset = len(jobs)
+        for j in jobs:
+            out[j.get("jobSeqNo") or j.get("jobId")] = conv(j)
+        while jobs and offset < total:
+            jobs, _ = page({"from": offset, "s": 1})
+            for j in jobs or []:
+                out[j.get("jobSeqNo") or j.get("jobId")] = conv(j)
+            offset += len(jobs or []) or 10
+    else:
+        # big employer: ask its own search for geo roles
+        for term in GEO_SEARCH_TERMS:
+            jobs, _ = page({"keywords": term, "from": 0, "s": 1})
+            for j in jobs or []:
+                out[j.get("jobSeqNo") or j.get("jobId")] = conv(j)
+    return list(out.values())
+
+
+def phenom_base(url):
+    p = urlparse(url)
+    m = re.match(r"^/([a-z]{2,6})/([a-z]{2})(?:/|$)", p.path)
+    return f"{p.scheme}://{p.netloc}" + (f"/{m.group(1)}/{m.group(2)}" if m else "")
+
+
 # Patterns: (name, regex over the page's HTML/URLs, reader, how to turn the match into reader args)
 ATS_PATTERNS = [
     ("Greenhouse", re.compile(r"(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_board(?:/js)?\?for=)?([A-Za-z0-9_-]+)"),
@@ -409,6 +495,10 @@ ATS_PATTERNS = [
     ("iCIMS", re.compile(r"(https://[A-Za-z0-9-]+\.icims\.com)"), ats_icims, lambda m: (m.group(1),)),
     ("Darwinbox", re.compile(r"([A-Za-z0-9-]+\.darwinbox\.in)"), ats_darwinbox, lambda m: (m.group(1),)),
     ("Keka", re.compile(r"([A-Za-z0-9-]+\.keka\.com)/careers"), ats_keka, lambda m: (m.group(1),)),
+    ("Rippling", re.compile(r"ats\.rippling\.com/(?:api/v\d/board/)?([A-Za-z0-9_-]+)"), ats_rippling,
+     lambda m: (m.group(1),)),
+    ("Oracle", re.compile(r"([a-z0-9-]+\.fa\.[a-z0-9-]+\.oraclecloud\.com)/hcmUI/CandidateExperience/[a-z]{2}/sites/([A-Za-z0-9_]+)"),
+     ats_oracle, lambda m: (m.group(1), m.group(2))),
     ("Zoho Recruit", re.compile(r"([A-Za-z0-9-]+\.zohorecruit\.(?:com|in|eu))(/jobs/[A-Za-z0-9_-]+)?"),
      ats_zoho, lambda m: (m.group(1), m.group(2) or "/jobs/Careers")),
 ]
@@ -447,6 +537,43 @@ JOB_WORD_RE = re.compile(
 NOT_JOB_RE = re.compile(
     r"^(apply|apply now|view job|read more|learn more|see all|view all|all jobs|careers?|jobs?|"
     r"open positions|join us|home|contact|login|sign in|privacy|cookie|back|next|previous|more)$", re.I)
+# category / info pages that look like jobs: "Project managers", "PhD & Postdocs", "Internships"
+PLURAL_ROLE_RE = re.compile(
+    r"\b(engineers|scientists|analysts|developers|managers|specialists|officers|consultants|architects|"
+    r"researchers|experts|technicians|designers|internships|postdocs|phds|graduates|students|"
+    r"internationals|expats|professionals|roles|vacancies|positions|opportunities|careers)\b", re.I)
+SINGULAR_ROLE_RE = re.compile(
+    r"\b(engineer|scientist|analyst|developer|manager|specialist|officer|consultant|architect|researcher|"
+    r"expert|technician|designer|intern|lead|director|coordinator|advisor|adviseur|surveyor|head)\b", re.I)
+JUNK_TITLE_RE = re.compile(r"(inloggen|log ?in|sign ?in|register|secondment of experts|open positions \d{4}|"
+                           r"^phd\b.*\b(engd|jobs)|programme for|^internships?$|unsolicited|spontaneous|"
+                           r"job alert|talent (pool|community))", re.I)
+JUNK_URL_RE = re.compile(r"(login|saml|signin|/top-roles/|/students?/|/graduates?/$|/faq|/benefits|/life-at|"
+                         r"/our-people|/culture|/why-)", re.I)
+NO_OPENINGS_RE = re.compile(
+    r"(no (current |open |active |available )?(vacancies|openings|open positions|positions|job openings|jobs|"
+    r"opportunities)( (are )?(available|open|at (the|this) (moment|time)))?|"
+    r"(currently|presently) (have )?no (open|current|vacan)|not (currently )?(hiring|recruiting)|"
+    r"there are (currently )?no (open|current|vacan)|no jobs? (found|available)|"
+    r"keine (offenen |aktuellen )?(stellen|stellenangebote)|geen (openstaande )?vacatures|"
+    r"aucune offre|nessuna posizione|no hay (ofertas|vacantes))", re.I)
+# job-board hosts worth opening when a career page links or embeds them
+BOARD_HOST_RE = re.compile(
+    r"(jobvite\.com|applytojob\.com|careers-page\.com|hibob\.com|join\.com|softgarden\.(io|de)|"
+    r"factorialhr\.com|homerun\.co|successfactors\.(com|eu)|sapsf\.(com|eu)|taleo\.net|"
+    r"ultipro\.com|ukg\.net|adp\.com|paylocity\.com|dayforcehcm\.com|oraclecloud\.com|"
+    r"avature\.net|myworkdaysite\.com|talent-soft\.com|talentsoft\.com|welcometothejungle\.com|"
+    r"jobs\.gem\.com|dover\.com|wellfound\.com|freshteam\.com|manatal\.com|zohorecruit\.|"
+    r"recruitcrm\.io|kenjo\.io|flatchr\.io|jobylon\.com|varbi\.com|reachmee\.com|"
+    r"emply\.(net|com)|hr-manager\.net|jobbnorge\.no|webcruiter\.no|talentlink|"
+    r"pageuppeople\.com|mercury\.com|clearcompany\.com|isolvedhire\.com|bullhorn|"
+    r"cornerstoneondemand\.com|csod\.com|icims\.com|eightfold\.ai|phenompeople\.com|"
+    r"keka\.com|darwinbox\.in|springrecruit|zwayam|naukri|freshworks)", re.I)
+ANALYTICS_HOST_RE = re.compile(
+    r"(google|gstatic|doubleclick|facebook|fbcdn|linkedin|licdn|twitter|x\.com|youtube|ytimg|vimeo|"
+    r"hotjar|hubspot|hs-|cookiebot|onetrust|cookielaw|usercentrics|cloudflare|jsdelivr|unpkg|jquery|"
+    r"fonts\.|typekit|newrelic|nr-data|segment|clarity\.ms|bing|cdn|wp\.com|gravatar|instagram|"
+    r"recaptcha|sentry|matomo|piwik|mailchimp|intercom|zdassets|addthis|sharethis|tiktok|pinterest)", re.I)
 CAREER_LINK_RE = re.compile(
     r"(career|jobs?\b|vacanc|vacature|join[- ]?us|work[- ]?with[- ]?us|open (?:positions|roles)|"
     r"we'?re hiring|opportunit|stellen|karriere|emploi|recrut|lavora|werken bij|trabaja)", re.I)
@@ -501,7 +628,8 @@ def jobs_from_links(soup, page_url):
         if p.scheme not in ("http", "https"):
             continue
         h = p.netloc.lower().removeprefix("www.")
-        if h != host and not h.endswith("." + host) and not host.endswith("." + h):
+        if h != host and not h.endswith("." + host) and not host.endswith("." + h) \
+                and not BOARD_HOST_RE.search(h):
             continue
         if href.rstrip("/") == page_url.rstrip("/") or re.search(r"\.(pdf|jpe?g|png|docx?)$", p.path, re.I):
             continue
@@ -512,10 +640,14 @@ def jobs_from_links(soup, page_url):
             continue
         if not (JOB_PATH_RE.search(p.path + "?" + p.query) and JOB_WORD_RE.search(text)):
             continue
-        key = href.split("#")[0]
-        if key in seen:
+        if JUNK_TITLE_RE.search(text) or JUNK_URL_RE.search(p.path + "?" + p.query):
             continue
-        seen.add(key)
+        if PLURAL_ROLE_RE.search(text) and not SINGULAR_ROLE_RE.search(text):
+            continue
+        key = href.split("#")[0]
+        if key.lower() in seen:
+            continue
+        seen.add(key.lower())
         # location: a short sibling text that looks like a place
         loc = ""
         card = a if heading else a.find_parent(["li", "tr", "article", "div"])
@@ -565,7 +697,7 @@ class Browser:
             if self._browser is None:
                 from playwright.sync_api import sync_playwright
                 self._pw = sync_playwright().start()
-                self._browser = self._pw.chromium.launch()
+                self._browser = self._pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH") or None)
             ctx = self._browser.new_context(user_agent=UA, locale="en-GB")
             page = ctx.new_page()
             requested = []
@@ -607,52 +739,111 @@ def try_ats(text):
     return None, None, "; ".join(errors) or None
 
 
-def scan_page(url, browser, depth=0):
-    """Returns (source, jobs, note)."""
-    # the URL itself may be an ATS
-    src, jobs, err = try_ats(url)
+def page_text(soup):
+    for t in soup(["script", "style", "noscript"]):
+        t.extract()
+    return clean(soup.get_text(" "))
+
+
+def outside_hosts(urls, page_url):
+    host = urlparse(page_url).netloc.lower().removeprefix("www.")
+    base = ".".join(host.split(".")[-2:])
+    out = []
+    for u in urls:
+        h = urlparse(u).netloc.lower()
+        if not h or h.endswith(base) or ANALYTICS_HOST_RE.search(h) or h in out:
+            continue
+        out.append(h)
+    return out[:15]
+
+
+def board_urls(soup, requested, page_url):
+    """Embedded or linked job-board pages to open next (iframes first)."""
+    cands = [urljoin(page_url, f.get("src", "")) for f in soup.find_all("iframe")]
+    cands += [urljoin(page_url, a["href"]) for a in soup.find_all("a", href=True)]
+    cands += [u for u in requested if not re.search(r"\.(js|css|png|jpe?g|svg|gif|woff2?|ico)(\?|$)", u)]
+    out = []
+    for u in cands:
+        if BOARD_HOST_RE.search(urlparse(u).netloc) and u not in out and u.rstrip("/") != page_url.rstrip("/"):
+            out.append(u)
+    return out[:2]
+
+
+def read_html(html_text, url, requested=()):
+    """Everything we know how to read from one HTML page. Returns (source, jobs, info)."""
+    blob = url + "\n" + "\n".join(requested) + "\n" + html_text
+    src, jobs, err = try_ats(blob)
+    if src:
+        return src, jobs, {}
+    if "phApp" in html_text:
+        try:
+            return f"Phenom ({urlparse(url).netloc})", ats_phenom(phenom_base(url)), {}
+        except Exception as e:  # noqa: BLE001
+            err = f"Phenom: {type(e).__name__}"
+    soup = BeautifulSoup(html_text, "lxml")
+    jobs = jobs_from_jsonld(soup, url) or jobs_from_links(soup, url)
+    info = {"soup": soup, "err": err}
+    if jobs:
+        return "Career page", jobs, info
+    return None, [], info
+
+
+def scan_page(url, browser, depth=0, diag=None):
+    """Returns (source, jobs, note). diag collects hints about pages that gave nothing."""
+    diag = diag if diag is not None else {}
+    src, jobs, err = try_ats(url)           # the URL itself may be an ATS
     if src:
         return src, jobs, None
 
-    text, final, fetch_err = None, url, None
+    text, final = None, url
     try:
         r = get(url, allow_redirects=True)
         text, final = r.text, r.url
     except Exception as e:  # noqa: BLE001
-        fetch_err = f"{type(e).__name__}: {str(e)[:120]}"
+        diag["fetch"] = f"{type(e).__name__}: {str(e)[:100]}"
 
+    soup = None
     if text:
-        src, jobs, err = try_ats(final + "\n" + text)
+        src, jobs, info = read_html(text, final)
         if src:
             return src, jobs, None
-        soup = BeautifulSoup(text, "lxml")
-        jobs = jobs_from_jsonld(soup, final) or jobs_from_links(soup, final)
-        if jobs:
-            return "Career page", jobs, None
+        soup = info.get("soup")
 
-    # JS-rendered page, or blocked to plain requests: render it
-    rendered, requested = browser.html(url)
+    rendered, requested = browser.html(final if text else url)
     if rendered:
-        src, jobs, err = try_ats("\n".join(requested) + "\n" + rendered)
+        src, jobs, info = read_html(rendered, final, requested)
         if src:
-            return src + " via browser", jobs, None
-        soup = BeautifulSoup(rendered, "lxml")
-        jobs = jobs_from_jsonld(soup, url) or jobs_from_links(soup, url)
-        if jobs:
-            return "Career page (rendered)", jobs, None
-        if depth == 0:
-            for link in career_links(soup, url)[:2]:
-                s, j, n = scan_page(link, browser, depth=1)
-                if j:
-                    return s, j, None
-        return None, [], "Page read, but no job listings found on it"
-    if text and depth == 0:
-        for link in career_links(BeautifulSoup(text, "lxml"), final):
-            s, j, n = scan_page(link, browser, depth=1)
-            if j:
-                return s, j, None
-        return None, [], "Page read, but no job listings found on it"
-    return None, [], fetch_err or err or "Could not load the page"
+            return src + (" (rendered)" if src == "Career page" else " via browser"), jobs, None
+        soup = info.get("soup") or soup
+        diag["rendered"] = True
+        diag["hosts"] = outside_hosts(requested + [f.get("src", "") for f in soup.find_all("iframe")], final)
+
+    if soup is None:
+        return None, [], diag.get("fetch") or "Could not load the page"
+
+    title = soup.title.get_text(" ") if soup.title else ""
+    text_all = page_text(soup)
+    diag.setdefault("title", clean(title)[:80])
+    diag.setdefault("chars", len(text_all))
+
+    # an embedded or linked job board (iframe, Jobvite, SuccessFactors, ...)
+    if depth == 0:
+        for bu in board_urls(soup, requested if rendered else [], final):
+            s_, j_, n_ = scan_page(bu, browser, depth=1, diag={})
+            if j_:
+                return s_ + " (linked board)", j_, None
+
+    if NO_OPENINGS_RE.search(text_all):
+        return "No openings listed", [], None
+
+    if depth == 0:
+        for link in career_links(soup, final)[:3]:
+            sub = {}
+            s_, j_, n_ = scan_page(link, browser, depth=1, diag=sub)
+            if s_:
+                return s_, j_, None
+            diag.setdefault("followed", []).append(link)
+    return None, [], "Page read, but no job listings found on it"
 
 
 def scan_employer(emp, overrides, browser):
@@ -662,8 +853,9 @@ def scan_employer(emp, overrides, browser):
         return {"name": name, "url": url, "status": "skipped", "note": ov["skip"], "jobs": []}
     target = ov.get("url", url)
     started = time.time()
+    diag = {}
     try:
-        src, jobs, note = scan_page(target, browser)
+        src, jobs, note = scan_page(target, browser, diag=diag)
     except Exception as e:  # noqa: BLE001
         src, jobs, note = None, [], f"{type(e).__name__}: {str(e)[:120]}"
     jobs = [j for j in (jobs or []) if j["title"] and j["url"]]
@@ -672,6 +864,8 @@ def scan_employer(emp, overrides, browser):
     for j in jobs:
         uniq.setdefault(j["url"], j)
     jobs = list(uniq.values())
+    if src == "Career page" and not jobs:
+        src, note = None, "Page read, but no job listings found on it"
     for j in jobs:
         j["company"] = name
         j["tag"] = tag_for(j["title"])
@@ -681,11 +875,29 @@ def scan_employer(emp, overrides, browser):
     status = "ok" if src else "failed"
     print(f"  {name}: {status} {src or ''} {total} roles ({len(jobs)} kept) {time.time() - started:.0f}s"
           + (f" — {note}" if note and not src else ""), file=sys.stderr)
-    return {"name": name, "url": url, "status": status, "source": src, "found": total,
-            "kept": len(jobs), "note": note if not src else None, "jobs": jobs}
+    rep = {"name": name, "url": url, "status": status, "source": src, "found": total,
+           "kept": len(jobs), "note": note if not src else None, "jobs": jobs}
+    if not src:
+        rep["diag"] = diag
+    return rep
 
 
 # --------------------------------------------------------------------------- main
+
+_WORKER_BROWSER = None
+
+
+def _browser_job(args):
+    """Runs in a worker process with its own Chromium."""
+    emp, overrides, deadline = args
+    global _WORKER_BROWSER
+    if time.time() > deadline:
+        return {"name": emp["name"], "url": emp["url"], "status": "failed", "source": None, "found": 0,
+                "kept": 0, "note": "Not reached before this run's time limit; retried next run", "jobs": []}
+    if _WORKER_BROWSER is None:
+        _WORKER_BROWSER = Browser()
+    return scan_employer(emp, overrides, _WORKER_BROWSER)
+
 
 def main():
     today = dt.date.today()
@@ -712,14 +924,14 @@ def main():
     # second pass with a real browser for the pages that gave nothing
     retry = [i for i, r in enumerate(reports) if r["status"] == "failed"]
     print(f"Plain pass took {time.time() - t0:.0f}s; {len(retry)} pages go to the browser", file=sys.stderr)
-    for i in retry:
-        if not browser.ok:
-            break
-        if time.time() - t0 > BUDGET_MIN * 60:
-            print("Time budget used up; remaining pages are retried tomorrow", file=sys.stderr)
-            break
-        reports[i] = scan_employer(employers[i], overrides, browser)
-    browser.close()
+    if browser.ok and retry:
+        import multiprocessing as mp
+        deadline = t0 + BUDGET_MIN * 60
+        with cf.ProcessPoolExecutor(max_workers=int(os.environ.get("BROWSERS", "4")),
+                                    mp_context=mp.get_context("spawn")) as pool:
+            done = pool.map(_browser_job, [(employers[i], overrides, deadline) for i in retry])
+            for i, rep in zip(retry, done):
+                reports[i] = rep
 
     jobs = []
     stamp = today.isoformat()
