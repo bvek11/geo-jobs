@@ -385,6 +385,80 @@ def ats_zoho(host, path):
     return out
 
 
+def ats_adp(cid):
+    url = ("https://workforcenow.adp.com/mascsr/default/careercenter/public/events/staffing/v1/"
+           f"job-requisitions?cid={cid}&lang=en_US&locale=en_US&$top=200")
+    data = get(url, headers={"Accept": "application/json"}).json()
+    out = []
+    for j in data.get("jobRequisitions", []):
+        locs = []
+        for l in j.get("requisitionLocations") or []:
+            nc = l.get("nameCode") or {}
+            addr = l.get("address") or {}
+            locs.append(nc.get("shortName") or join_locs(addr.get("cityName"),
+                                                         (addr.get("countrySubdivisionLevel1") or {}).get("codeValue"),
+                                                         addr.get("country")))
+        jid = j.get("itemID")
+        out.append(job(j.get("requisitionTitle"),
+                       f"https://workforcenow.adp.com/mascsr/default/mdf/recruitment/recruitment.html?cid={cid}&jobId={jid}",
+                       "; ".join(filter(None, locs)), j.get("postDate")))
+    return out
+
+
+def _slug_stems(name, url):
+    """Likely board names for an employer, from its domain and its name."""
+    host = urlparse(url).netloc.lower().removeprefix("www.")
+    stem = host.split(".")[0]
+    words = re.sub(r"\(.*?\)", "", name).lower()
+    words = re.sub(r"[^a-z0-9 ]", " ", words).split()
+    stems = [stem, "".join(words), "-".join(words)]
+    out = []
+    for x in stems:
+        if len(x) >= 5 and x not in out and x not in {"careers", "career", "jobs", "about"}:
+            out.append(x)
+    return out[:3]
+
+
+def _same_company(a, b):
+    a = re.sub(r"[^a-z0-9]", "", (a or "").lower())
+    b = re.sub(r"[^a-z0-9]", "", re.sub(r"\(.*?\)", "", b or "").lower())
+    return bool(a and b) and (a in b or b in a or a[:6] == b[:6])
+
+
+def guess_boards(name, url):
+    """Try the common job systems under the employer's own name. Used only when nothing else worked."""
+    domain_stem = urlparse(url).netloc.lower().removeprefix("www.").split(".")[0]
+    for slug in _slug_stems(name, url):
+        try:
+            r = SESSION.get(f"https://boards-api.greenhouse.io/v1/boards/{slug}", timeout=TIMEOUT)
+            if r.ok and _same_company(r.json().get("name"), name):
+                jobs = ats_greenhouse(slug)
+                if jobs:
+                    return f"Greenhouse ({slug})", jobs
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            r = SESSION.get(f"https://apply.workable.com/api/v1/widget/accounts/{slug}", timeout=TIMEOUT)
+            if r.ok and _same_company(r.json().get("name"), name):
+                jobs = ats_workable(slug)
+                if jobs:
+                    return f"Workable ({slug})", jobs
+        except Exception:  # noqa: BLE001
+            pass
+        # these APIs don't return the company name: only trust a slug taken from the employer's own domain
+        if slug != domain_stem:
+            continue
+        for label, reader in (("Lever", ats_lever), ("Ashby", ats_ashby), ("Recruitee", ats_recruitee),
+                              ("Personio", ats_personio), ("BambooHR", ats_bamboohr), ("Breezy", ats_breezy)):
+            try:
+                jobs = reader(slug)
+                if jobs:
+                    return f"{label} ({slug})", jobs
+            except Exception:  # noqa: BLE001
+                pass
+    return None, []
+
+
 def ats_rippling(slug):
     data = get(f"https://ats.rippling.com/api/v2/board/{slug}/jobs", params={"page": 0, "pageSize": 200}).json()
     items = data.get("items") if isinstance(data, dict) else data
@@ -477,6 +551,9 @@ ATS_PATTERNS = [
      ats_greenhouse, lambda m: (m.group(1),)),
     ("Greenhouse", re.compile(r"greenhouse\.io/embed/job_board(?:/js)?\?for=([A-Za-z0-9_-]+)"),
      ats_greenhouse, lambda m: (m.group(1),)),
+    ("Greenhouse", re.compile(r"boards-api\.greenhouse\.io/v1/boards/([A-Za-z0-9_-]+)"),
+     ats_greenhouse, lambda m: (m.group(1),)),
+    ("ADP", re.compile(r"workforcenow\.adp\.com/[^\s\"']*?[?&]cid=([0-9a-f-]{36})"), ats_adp, lambda m: (m.group(1),)),
     ("Lever", re.compile(r"jobs(?:\.eu)?\.lever\.co/([A-Za-z0-9_.-]+)"), ats_lever, lambda m: (m.group(1),)),
     ("Ashby", re.compile(r"jobs\.ashbyhq\.com/([A-Za-z0-9_.%-]+)"), ats_ashby, lambda m: (m.group(1),)),
     ("Workable", re.compile(r"apply\.workable\.com/(?:api/v\d/(?:accounts|widget/accounts)/)?([A-Za-z0-9_-]+)"),
@@ -503,7 +580,7 @@ ATS_PATTERNS = [
      ats_zoho, lambda m: (m.group(1), m.group(2) or "/jobs/Careers")),
 ]
 
-IGNORED_SLUGS = {"apply", "embed", "js", "jobs", "v0", "v1", "api", "www", "careers", "app", "static", "assets", "cdn",
+IGNORED_SLUGS = {"career", "my-applications", "oneclick-ui", "oneclick", "candidate", "help", "support", "apply", "embed", "js", "jobs", "v0", "v1", "api", "www", "careers", "app", "static", "assets", "cdn",
                  "widget", "jobboard", "job_board"}
 
 
@@ -559,7 +636,7 @@ NO_OPENINGS_RE = re.compile(
     r"aucune offre|nessuna posizione|no hay (ofertas|vacantes))", re.I)
 # job-board hosts worth opening when a career page links or embeds them
 BOARD_HOST_RE = re.compile(
-    r"(jobvite\.com|applytojob\.com|careers-page\.com|hibob\.com|join\.com|softgarden\.(io|de)|"
+    r"(jobvite\.com|applytojobs?\.|gohire\.io|screenloop\.com|hirehive|jobscore\.com|teamtailor\.com|careers-page\.com|hibob\.com|join\.com|softgarden\.(io|de)|"
     r"factorialhr\.com|homerun\.co|successfactors\.(com|eu)|sapsf\.(com|eu)|taleo\.net|"
     r"ultipro\.com|ukg\.net|adp\.com|paylocity\.com|dayforcehcm\.com|oraclecloud\.com|"
     r"avature\.net|myworkdaysite\.com|talent-soft\.com|talentsoft\.com|welcometothejungle\.com|"
@@ -631,11 +708,26 @@ def jobs_from_links(soup, page_url):
         if h != host and not h.endswith("." + host) and not host.endswith("." + h) \
                 and not BOARD_HOST_RE.search(h):
             continue
-        if href.rstrip("/") == page_url.rstrip("/") or re.search(r"\.(pdf|jpe?g|png|docx?)$", p.path, re.I):
+        if href.rstrip("/") == page_url.rstrip("/") or re.search(r"\.(jpe?g|png|docx?)$", p.path, re.I):
             continue
         # text of the link, or of a heading inside the card the link wraps
         heading = a.find(re.compile("^h[1-6]$"))
         text = clean((heading or a).get_text(" "))
+        if not text or NOT_JOB_RE.match(text) or re.match(r"^(apply|view|read|learn|details|more)\b", text, re.I):
+            # "Apply" / "Learn more" buttons: use the title of the card they sit in
+            card = a.find_parent(["li", "article", "tr", "div"])
+            hd = card.find(re.compile("^h[1-6]$")) if card is not None else None
+            if hd is None:
+                continue
+            heading, text = hd, clean(hd.get_text(" "))
+        if p.path.lower().endswith(".pdf"):
+            # vacancy notices published as PDFs (common on government sites)
+            if not re.search(r"(recruit|vacanc|advertis|post of|positions? of|walk-?in|engagement of)", text, re.I):
+                continue
+            if href.lower() not in seen:
+                seen.add(href.lower())
+                out.append(job(text[:140], href.split("#")[0]))
+            continue
         if not text or len(text) < 6 or len(text) > 140 or NOT_JOB_RE.match(text):
             continue
         if not (JOB_PATH_RE.search(p.path + "?" + p.query) and JOB_WORD_RE.search(text)):
@@ -659,29 +751,48 @@ def jobs_from_links(soup, page_url):
     return out
 
 
+GOOD_LINK_RE = re.compile(r"(job|vacanc|vacature|opening|position|current|stellen|offres?|posizioni|"
+                          r"recruit|opportunit|apply|join-?us|work-?with-?us|search)", re.I)
+WEAK_LINK_RE = re.compile(r"(benefit|diversity|inclusi|life-at|culture|meet|people|staff|student|graduate|"
+                          r"intern|partnership|contact|story|stories|values|faq|tender|training|safety|health|"
+                          r"happiness|emirati|placement|education|programme|news|blog|event)", re.I)
+LOCALE_PREFIX_RE = re.compile(r"^/(?!en\b)[a-z]{2}(?:-[a-z]{2})?/", re.I)
+
+
 def career_links(soup, page_url):
     host = urlparse(page_url).netloc.lower().removeprefix("www.")
-    links = []
+    page_locale = LOCALE_PREFIX_RE.match(urlparse(page_url).path)
+    scored = {}
     for a in soup.find_all("a", href=True):
         href = urljoin(page_url, a["href"].strip()).split("#")[0]
         text = clean(a.get_text(" "))
-        if not CAREER_LINK_RE.search(text + " " + urlparse(href).path):
+        p = urlparse(href)
+        if p.scheme not in ("http", "https") or href.rstrip("/") == page_url.rstrip("/"):
             continue
-        h = urlparse(href).netloc.lower().removeprefix("www.")
-        if href.rstrip("/") == page_url.rstrip("/"):
+        if not CAREER_LINK_RE.search(text + " " + p.path + " " + p.netloc):
             continue
-        same = h == host or h.endswith("." + host)
-        if same or detect_ats(href):
-            links.append(href)
-    seen, out = set(), []
-    for l in links:
-        if l not in seen:
-            seen.add(l)
-            out.append(l)
-    return out[:4]
+        h = p.netloc.lower().removeprefix("www.")
+        same = h == host or h.endswith("." + host) or host.endswith("." + h)
+        if not (same or detect_ats(href) or BOARD_HOST_RE.search(h)):
+            continue
+        score = 0
+        score += 3 if GOOD_LINK_RE.search(text + " " + p.path) else 0
+        score += 2 if (detect_ats(href) or BOARD_HOST_RE.search(h)) else 0
+        score -= 4 if WEAK_LINK_RE.search(text + " " + p.path) else 0
+        score -= 3 if (LOCALE_PREFIX_RE.match(p.path) and not page_locale) else 0
+        score -= 1 if not same else 0
+        scored[href] = max(score, scored.get(href, -99))
+    ranked = sorted(scored, key=lambda u: -scored[u])
+    return [u for u in ranked if scored[u] > -3][:4]
 
 
 # --------------------------------------------------------------------------- browser fallback
+
+# pages that refuse automated visitors; we report these rather than try to get past them
+BOT_CHECK_RE = re.compile(r"(just a moment|checking your browser|attention required|security checkpoint|"
+                          r"access denied|azure waf|verify you are human|403 forbidden|request could not be satisfied)",
+                          re.I)
+
 
 class Browser:
     """Lazy headless Chromium, used only for pages whose plain HTML is empty."""
@@ -704,7 +815,7 @@ class Browser:
             page.on("request", lambda req: requested.append(req.url))
             page.goto(url, wait_until="domcontentloaded", timeout=30000)
             try:
-                page.wait_for_load_state("networkidle", timeout=8000)
+                page.wait_for_load_state("networkidle", timeout=12000)
             except Exception:
                 pass
             content = page.content()
@@ -729,13 +840,18 @@ class Browser:
 
 def try_ats(text):
     """Try each ATS referenced in text. Returns (source, jobs) of the first that answers."""
-    errors = []
+    errors, empty = [], None
     for name, reader, args in detect_ats(text):
         try:
             jobs = reader(*args)
-            return f"{name} ({args[0]})", jobs, None
         except Exception as e:  # noqa: BLE001
             errors.append(f"{name}: {type(e).__name__}")
+            continue
+        if jobs:
+            return f"{name} ({args[0]})", jobs, None
+        empty = empty or f"{name} ({args[0]})"
+    if empty:
+        return empty, [], None
     return None, None, "; ".join(errors) or None
 
 
@@ -833,7 +949,9 @@ def scan_page(url, browser, depth=0, diag=None):
             if j_:
                 return s_ + " (linked board)", j_, None
 
-    if NO_OPENINGS_RE.search(text_all):
+    if BOT_CHECK_RE.search(diag.get("title", "")) or (diag.get("chars", 0) < 400 and BOT_CHECK_RE.search(text_all)):
+        return None, [], "This site blocks automated visitors, so it has to be checked by hand"
+    if rendered and NO_OPENINGS_RE.search(text_all):
         return "No openings listed", [], None
 
     if depth == 0:
@@ -858,6 +976,10 @@ def scan_employer(emp, overrides, browser):
         src, jobs, note = scan_page(target, browser, diag=diag)
     except Exception as e:  # noqa: BLE001
         src, jobs, note = None, [], f"{type(e).__name__}: {str(e)[:120]}"
+    if not src and browser.ok:
+        gs, gj = guess_boards(name, url)
+        if gs:
+            src, jobs, note = gs + " (matched by name)", gj, None
     jobs = [j for j in (jobs or []) if j["title"] and j["url"]]
     # dedupe on URL
     uniq = {}
