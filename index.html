@@ -23,8 +23,6 @@
   --data: #5b3fa6;
   --data-bg: #ebe5f8;
   --row-hover: #f1f6f4;
-  --remote: #9a4d00;
-  --remote-bg: #fbeedd;
   --shadow: 0 1px 2px rgba(23, 33, 43, .06), 0 6px 20px rgba(23, 33, 43, .05);
   --radius: 12px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -44,8 +42,6 @@
     --data: #b9a4f2;
     --data-bg: #2a2445;
     --row-hover: #1d2830;
-    --remote: #f3b46b;
-    --remote-bg: #3a2a17;
     --shadow: none;
   }
 }
@@ -130,13 +126,6 @@ tbody tr:hover { background: var(--row-hover); }
 .tag { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; }
 .tag.geo { color: var(--geo); background: var(--geo-bg); }
 .tag.data { color: var(--data); background: var(--data-bg); }
-.tag.remote { color: var(--remote); background: var(--remote-bg); }
-.tag.scan { color: var(--muted); border: 1px solid var(--line); }
-.chips + .chips { padding-left: 14px; border-left: 1px solid var(--line); }
-.scan-list { margin: 8px 0 0; padding: 0; list-style: none; columns: 2 320px; column-gap: 28px; }
-.scan-list li { break-inside: avoid; padding: 3px 0; }
-.scan-list .why { display: block; font-size: 12.5px; }
-.ok-n { font-variant-numeric: tabular-nums; color: var(--ink); }
 .via { display: block; font-size: 12.5px; color: var(--muted); }
 td.c-company, td.c-location { overflow-wrap: anywhere; }
 .apply {
@@ -187,7 +176,7 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
   <header class="top">
     <p class="kicker" id="period">Past 7 days</p>
     <h1>Geo Jobs Weekly</h1>
-    <p class="lede">New GIS, Earth-observation, remote-sensing and SAR roles from tracked employers, job boards and scanned career pages. Roles based only in North or South America are hidden unless you ask for them; remote-friendly roles come first.</p>
+    <p class="lede">New GIS, Earth-observation, remote-sensing and SAR roles from tracked employers and job boards.</p>
     <ul class="stats" aria-label="This week in numbers">
       <li class="stat"><b id="s-jobs">–</b><span>new roles</span></li>
       <li class="stat"><b id="s-geo">–</b><span>GIS · EO · SAR</span></li>
@@ -206,11 +195,6 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
       <button class="chip" data-tag="geo" aria-pressed="false">GIS · EO · SAR<span class="n" id="n-geo"></span></button>
       <button class="chip" data-tag="data" aria-pressed="false">Data &amp; analytics<span class="n" id="n-data"></span></button>
       <button class="chip" data-tag="other" aria-pressed="false">Other roles<span class="n" id="n-other"></span></button>
-    </div>
-    <div class="chips" role="group" aria-label="Filter by place">
-      <button class="chip" data-where="outside" aria-pressed="true">Outside the Americas<span class="n" id="n-outside"></span></button>
-      <button class="chip" data-where="remote" aria-pressed="false">Remote-friendly<span class="n" id="n-remote"></span></button>
-      <button class="chip" data-where="all" aria-pressed="false">Everywhere<span class="n" id="n-where-all"></span></button>
     </div>
     <p class="count" id="count" aria-live="polite"></p>
   </div>
@@ -231,14 +215,10 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
   </main>
 
   <section class="more">
-    <details id="scan-box" hidden>
-      <summary>Career pages scanned for you<small id="scan-n"></small></summary>
-      <div class="details-body" id="scan-body"></div>
-    </details>
     <details id="manual-box" hidden>
-      <summary>Career pages still to check by hand<small id="manual-n"></small></summary>
+      <summary>Career pages to check by hand<small id="manual-n"></small></summary>
       <div class="details-body">
-        <p id="manual-why">These employers have no feed that can be read automatically, so they are not in the table above.</p>
+        <p>These employers have no feed that can be read automatically, so they are not in the table above.</p>
         <ul class="manual" id="manual"></ul>
       </div>
     </details>
@@ -257,80 +237,9 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
   var TAG_ORDER = { geo: 0, data: 1, other: 2 };
   var TAG_LABEL = { geo: "GIS · EO · SAR", data: "Data" };
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  var state = { jobs: [], tag: "all", where: "outside", q: "", sort: null, dir: 1 };
+  var state = { jobs: [], tag: "all", q: "", sort: null, dir: 1 };
   var $ = function (id) { return document.getElementById(id); };
 
-  // ---- where is a role? -------------------------------------------------------
-  // A location counts as "Americas" only if every place it lists is in North,
-  // Central or South America (incl. "Remote, US"). Anything else is kept.
-  var AMERICAS_WORDS = new RegExp("\\b(" + [
-    "united states", "usa", "u\\.s\\.a?\\.?", "america", "americas", "latam", "caribbean",
-    "canada", "mexico", "méxico", "brazil", "brasil", "argentina", "chile", "colombia", "peru", "perú",
-    "uruguay", "paraguay", "bolivia", "ecuador", "venezuela", "guatemala", "costa rica", "panama", "panamá",
-    "honduras", "el salvador", "nicaragua", "cuba", "dominican republic", "puerto rico", "jamaica",
-    "trinidad", "bahamas", "barbados", "guyana", "suriname", "belize", "haiti",
-    // US states and Canadian provinces (Georgia left out: also a country)
-    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
-    "florida", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
-    "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana",
-    "nebraska", "nevada", "new hampshire", "new jersey", "new mexico", "new york", "north carolina",
-    "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina",
-    "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington", "west virginia",
-    "wisconsin", "wyoming", "district of columbia",
-    "ontario", "quebec", "québec", "british columbia", "alberta", "manitoba", "saskatchewan",
-    "nova scotia", "new brunswick", "newfoundland",
-    // cities that often appear without a country
-    "san francisco", "los angeles", "san jose", "san diego", "seattle", "boston", "chicago", "denver",
-    "boulder", "austin", "houston", "dallas", "atlanta", "miami", "redlands", "pasadena", "reston",
-    "herndon", "mclean", "chantilly", "arlington", "huntsville", "san antonio", "charlotte",
-    "toronto", "vancouver", "montreal", "montréal", "ottawa", "calgary", "edmonton", "waterloo",
-    "são paulo", "sao paulo", "rio de janeiro", "são josé dos campos", "mexico city", "bogotá", "bogota",
-    "medellín", "medellin", "buenos aires", "santiago de chile", "lima", "montevideo", "quito"
-  ].join("|") + ")\\b", "i");
-  // upper-case codes: "Redlands, CA", "Remote, US", "Ottawa, ON"
-  var AMERICAS_CODES = /(^|[\s,(\-–])(US|USA|U\.S\.|CA|NY|TX|VA|MD|DC|CO|WA|MA|FL|GA|NC|IL|AZ|OR|PA|NJ|OH|MI|MN|UT|AL|TN|MO|IN|KY|SC|WI|LA|OK|CT|NV|NM|KS|NE|IA|ID|MT|ND|SD|WV|NH|VT|ME|RI|DE|HI|AK|AR|MS|ON|BC|QC|AB|MB|SK|NS|NB|BR|MX)(?=$|[\s,)\-–;/])/;
-  // places that look like the patterns above but are not in the Americas
-  var NOT_AMERICAS = /\b(saint-louis.*france|new south wales|georgia \(country\)|lima,? (ohio)?\s*$)/i;
-  var REMOTE_RE = /\b(remote|anywhere|work from home|home[- ]?based|telecommut|distributed|fully flexible|télétravail|homeoffice|home office)\b/i;
-  // any of these anywhere in the location means the role is not Americas-only
-  var ELSEWHERE_RE = new RegExp("\\b(" + [
-    "europe", "emea", "apac", "asia", "africa", "middle east", "oceania", "worldwide", "global",
-    "united kingdom", "uk", "england", "scotland", "wales", "ireland", "france", "germany", "deutschland",
-    "netherlands", "nederland", "belgium", "luxembourg", "switzerland", "austria", "italy", "italia", "spain",
-    "españa", "portugal", "denmark", "norway", "sweden", "finland", "iceland", "estonia", "latvia",
-    "lithuania", "poland", "czech", "czechia", "slovakia", "hungary", "slovenia", "croatia", "serbia",
-    "romania", "bulgaria", "greece", "cyprus", "malta", "turkey", "türkiye", "ukraine",
-    "india", "pakistan", "bangladesh", "sri lanka", "nepal", "china", "hong kong", "taiwan", "japan",
-    "korea", "singapore", "malaysia", "indonesia", "philippines", "thailand", "vietnam", "australia",
-    "new zealand", "united arab emirates", "uae", "saudi arabia", "qatar", "oman", "bahrain", "kuwait",
-    "israel", "jordan", "egypt", "morocco", "tunisia", "kenya", "nigeria", "ghana", "senegal", "ethiopia",
-    "rwanda", "uganda", "tanzania", "south africa", "sierra leone"
-  ].join("|") + ")\\b", "i");
-  // work-mode words that say nothing about the place
-  var NEUTRAL_PART = /^\s*(remote|hybrid|on-?site|in-?office|flexible|multiple locations?|various)\b[^,]*$/i;
-  var WORLDWIDE_RE = /\b(worldwide|global|anywhere|international|emea|europe|apac|asia|africa|middle east|uk|united kingdom|india|australia)\b/i;
-
-  function isAmericasPlace(part) {
-    if (!part || NOT_AMERICAS.test(part)) return false;
-    if (/^\s*(remote|anywhere|worldwide|global|multiple locations?|various|hybrid|on-?site)\s*$/i.test(part)) return false;
-    return AMERICAS_WORDS.test(part) || AMERICAS_CODES.test(part);
-  }
-  function classify(job) {
-    var loc = (job.location || "").trim();
-    var parts = loc.split(/\s*(?:;|\||\n|·| \/ | or | and | & |\+)\s*/).filter(function (p) {
-      return p && !NEUTRAL_PART.test(p);
-    });
-    var americas = parts.length > 0 && parts.every(isAmericasPlace) && !ELSEWHERE_RE.test(loc);
-    // "Remote Sensing Engineer" or "Remote Pilot" is not a remote job
-    var remote = job.remote === true || REMOTE_RE.test(loc) ||
-      /\bremote\b(?!\s*-?\s*(sens|pilot|operat|control|monitor))/i.test(job.title || "");
-    // "Remote (Europe)" or a remote role with no country is open beyond the Americas
-    if (americas && remote && WORLDWIDE_RE.test(loc)) americas = false;
-    job._americas = americas;
-    job._remote = remote;
-  }
-
-  // ---- helpers -----------------------------------------------------------------
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -347,20 +256,14 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
   function fold(text) {
     return (text || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
   }
-  function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
   function matchesQuery(job) {
     if (!state.q) return true;
     return state.q.split(/\s+/).every(function (word) { return job._text.indexOf(word) !== -1; });
   }
-  function matchesWhere(job, where) {
-    if (where === "outside") return !job._americas;
-    if (where === "remote") return job._remote && !job._americas;
-    return true;
-  }
   function visibleJobs() {
     var list = state.jobs.filter(function (j) {
-      return matchesQuery(j) && matchesWhere(j, state.where) && (state.tag === "all" || j.tag === state.tag);
+      return matchesQuery(j) && (state.tag === "all" || j.tag === state.tag);
     });
     if (state.sort) {
       var key = state.sort, dir = state.dir;
@@ -381,9 +284,7 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
     tdJob.appendChild(el("div", "title", job.title));
     var meta = el("div", "meta");
     if (TAG_LABEL[job.tag]) meta.appendChild(el("span", "tag " + job.tag, TAG_LABEL[job.tag]));
-    if (job._remote) meta.appendChild(el("span", "tag remote", "Remote-friendly"));
-    if (job._scanned) meta.appendChild(el("span", "tag scan", "New from career page"));
-    if (job.date) meta.appendChild(el("span", null, (job._scanned && !job._dated ? "Found " : "Posted ") + day(job.date)));
+    if (job.date) meta.appendChild(el("span", null, "Posted " + day(job.date)));
     if (meta.childNodes.length) tdJob.appendChild(meta);
     tr.appendChild(tdJob);
 
@@ -416,20 +317,12 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
     body.appendChild(frag);
 
     var counts = { all: 0, geo: 0, data: 0, other: 0 };
-    var where = { outside: 0, remote: 0, all: 0 };
     state.jobs.forEach(function (j) {
       if (!matchesQuery(j)) return;
-      if (state.tag === "all" || j.tag === state.tag) {
-        ["outside", "remote", "all"].forEach(function (w) { if (matchesWhere(j, w)) where[w] += 1; });
-      }
-      if (!matchesWhere(j, state.where)) return;
       counts.all += 1;
       counts[j.tag] = (counts[j.tag] || 0) + 1;
     });
     ["all", "geo", "data", "other"].forEach(function (t) { $("n-" + t).textContent = counts[t]; });
-    $("n-outside").textContent = where.outside;
-    $("n-remote").textContent = where.remote;
-    $("n-where-all").textContent = where.all;
 
     var empty = $("empty");
     empty.hidden = list.length > 0;
@@ -444,10 +337,8 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
         empty.appendChild(document.createTextNode("Nothing new was posted by the tracked sources in the past 7 days."));
       }
     }
-    var hidden = where.all - where.outside;
     $("count").textContent = state.jobs.length
-      ? "Showing " + list.length + " of " + state.jobs.length + " roles" +
-        (state.where !== "all" && hidden > 0 ? " · " + hidden + " based only in the Americas are hidden" : "")
+      ? "Showing " + list.length + " of " + state.jobs.length + " roles"
       : "";
   }
 
@@ -457,19 +348,10 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
       clearTimeout(timer);
       timer = setTimeout(function () { state.q = fold(e.target.value.trim()); render(); }, 120);
     });
-    Array.prototype.forEach.call(document.querySelectorAll(".chip[data-tag]"), function (chip) {
+    Array.prototype.forEach.call(document.querySelectorAll(".chip"), function (chip) {
       chip.addEventListener("click", function () {
         state.tag = chip.getAttribute("data-tag");
-        Array.prototype.forEach.call(document.querySelectorAll(".chip[data-tag]"), function (c) {
-          c.setAttribute("aria-pressed", String(c === chip));
-        });
-        render();
-      });
-    });
-    Array.prototype.forEach.call(document.querySelectorAll(".chip[data-where]"), function (chip) {
-      chip.addEventListener("click", function () {
-        state.where = chip.getAttribute("data-where");
-        Array.prototype.forEach.call(document.querySelectorAll(".chip[data-where]"), function (c) {
+        Array.prototype.forEach.call(document.querySelectorAll(".chip"), function (c) {
           c.setAttribute("aria-pressed", String(c === chip));
         });
         render();
@@ -490,125 +372,47 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
     });
   }
 
-  function linkItem(name, url, note) {
-    var li = el("li"), a = el("a", null, name);
-    a.href = safeUrl(url); a.target = "_blank"; a.rel = "noopener noreferrer";
-    li.appendChild(a);
-    if (note) li.appendChild(el("span", "why", note));
-    return li;
-  }
-
-  function friendlyNote(note) {
-    if (!note) return "";
-    if (/^(ConnectionError|ConnectTimeout|ReadTimeout|SSLError|ProxyError|Timeout)/.test(note)) return "The site did not respond to the scanner";
-    if (/^HTTPError: (401|403)/.test(note)) return "The site refused the scanner";
-    if (/^HTTPError: 404/.test(note)) return "This careers link seems to be broken";
-    if (/^HTTPError/.test(note)) return "The site returned an error";
-    if (/^Page read, but no job/.test(note)) return "Page opens, but the scanner could not find a job list on it";
-    return note;
-  }
-
-  function showScan(data, scan) {
-    var manual = data.manual || [];
-    var reports = (scan && scan.employers) || [];
-    var byName = {};
-    reports.forEach(function (r) { byName[r.name] = r; });
-    // anything the scanner could not read (or hasn't run on yet) stays a hand check
-    var byHand = manual.filter(function (m) {
-      var r = byName[m.name];
-      return !r || r.status === "failed";
-    });
-
-    if (reports.length) {
-      var ok = reports.filter(function (r) { return r.status === "ok"; });
-      var skipped = reports.filter(function (r) { return r.status === "skipped"; });
-      var body = $("scan-body");
-      var when = scan.generated_at ? new Date(scan.generated_at).toLocaleString(undefined, {
-        weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-      body.appendChild(el("p", null,
-        "Every day these career pages are opened automatically and their openings read. New roles go into the " +
-        "table above. For big employers only GIS, Earth-observation, SAR and data roles are kept." +
-        (when ? " Last scan: " + when + "." : "") +
-        (scan.first_run ? " This was the first scan, so every role found counts as new this week." : "")));
-      var ul = el("ul", "scan-list");
-      ok.sort(function (a, b) { return (b.kept || 0) - (a.kept || 0) || a.name.localeCompare(b.name); });
-      ok.forEach(function (r) {
-        var system = (r.source || "").replace(/\s*\(.*$/, "").replace(/ via browser.*$/, "");
-        ul.appendChild(linkItem(r.name, r.url, system === "No openings listed"
-          ? "No openings right now"
-          : plural(r.found || 0, "opening") + (r.found > r.kept ? ", " + r.kept + " relevant to you" : "") +
-            (system ? " · read from " + (system === "Career page" ? "the page" : system) : "")));
-      });
-      skipped.forEach(function (r) { ul.appendChild(linkItem(r.name, r.url, "Not scanned: " + r.note)); });
-      body.appendChild(ul);
-      $("scan-n").textContent = ok.length + " of " + reports.length + " read in the latest scan";
-      $("scan-box").hidden = false;
-    }
-
-    if (byHand.length) {
-      var list = $("manual");
-      byHand.sort(function (a, b) { return a.name.localeCompare(b.name); });
-      byHand.forEach(function (m) {
-        var r = byName[m.name];
-        list.appendChild(linkItem(m.name, m.url, r && r.note ? friendlyNote(r.note) : ""));
-      });
-      if (reports.length) {
-        $("manual-why").textContent = "The scanner could not read openings from these pages in its latest run, so check them yourself. They are retried every day.";
-        list.className = "scan-list";
-      }
-      $("manual-n").textContent = plural(byHand.length, "employer");
-      $("manual-box").hidden = false;
-    }
-  }
-
-  function show(data, scan) {
-    var seen = {};
-    var merged = [];
-    (data.jobs || []).forEach(function (j) { seen[j.url] = 1; merged.push(j); });
-    ((scan && scan.jobs) || []).forEach(function (j) {
-      if (seen[j.url]) return;
-      seen[j.url] = 1;
-      j._scanned = true;
-      j._dated = j.first_seen !== j.date;
-      merged.push(j);
-    });
-    state.jobs = merged.map(function (j) {
-      classify(j);
-      j._text = fold([j.title, j.company, j.location, j.via, j._remote ? "remote" : ""].join(" "));
+  function show(data) {
+    state.jobs = (data.jobs || []).map(function (j) {
+      j._text = fold([j.title, j.company, j.location, j.via].join(" "));
       return j;
     });
-    // default order: GIS / EO / SAR first, then remote-friendly, then newest
+    // default order: GIS / EO / SAR first, then newest
     state.jobs.sort(function (a, b) {
       var t = (TAG_ORDER[a.tag] || 0) - (TAG_ORDER[b.tag] || 0);
       if (t) return t;
-      if (a._remote !== b._remote) return a._remote ? -1 : 1;
       return a.date < b.date ? 1 : a.date > b.date ? -1 : 0;
     });
 
+    var totals = data.totals || {};
     var src = data.sources || {};
     var failed = src.failed || [];
-    var visible = state.jobs.filter(function (j) { return !j._americas; });
-    var companies = {};
-    visible.forEach(function (j) { companies[fold(j.company)] = 1; });
-    var scanned = scan && scan.totals ? scan.totals.scanned || 0 : 0;
-    var sourceCount = (src.companies || 0) + (src.boards || 0) + scanned;
-    $("s-jobs").textContent = visible.length;
-    $("s-geo").textContent = visible.filter(function (j) { return j.tag === "geo"; }).length;
-    $("s-companies").textContent = Object.keys(companies).length;
+    var sourceCount = (src.companies || 0) + (src.boards || 0);
+    $("s-jobs").textContent = totals.jobs || 0;
+    $("s-geo").textContent = totals.geo || 0;
+    $("s-companies").textContent = totals.companies || 0;
     $("s-sources").textContent = sourceCount;
     if (data.window_start && data.window_end) {
       $("period").textContent = day(data.window_start) + " – " + day(data.window_end) + " " + data.window_end.slice(0, 4);
     }
 
-    showScan(data, scan);
+    var manual = data.manual || [];
+    if (manual.length) {
+      var list = $("manual");
+      manual.forEach(function (m) {
+        var li = el("li"), a = el("a", null, m.name);
+        a.href = safeUrl(m.url); a.target = "_blank"; a.rel = "noopener noreferrer";
+        li.appendChild(a); list.appendChild(li);
+      });
+      $("manual-n").textContent = manual.length + " employers";
+      $("manual-box").hidden = false;
+    }
 
     var body = $("source-body");
     body.appendChild(el("p", null,
       "Every week " + (src.companies || 0) + " employer career feeds and " + (src.boards || 0) +
-      " job boards are checked" + (scanned ? ", and " + scanned + " more career pages are scanned every day" : "") +
-      ". A role is listed for 7 days after it is posted or first found. " +
-      "For large employers and job boards only roles related to GIS, Earth observation or SAR are kept. " +
-      "Stats count roles outside the Americas."));
+      " job boards are checked. A role is listed for 7 days after it is posted or first found. " +
+      "For large employers and job boards only roles related to GIS, Earth observation or SAR are kept."));
     if (failed.length) {
       body.appendChild(el("p", null, failed.length + " source" + (failed.length === 1 ? "" : "s") +
         " could not be read in the latest run and will be retried next time:"));
@@ -621,22 +425,17 @@ footer { margin: 28px 0 44px; color: var(--muted); font-size: 13px; }
 
     if (data.generated_at) {
       var when = new Date(data.generated_at);
-      $("footer").textContent = "Feeds updated " + when.toLocaleString(undefined, {
+      $("footer").textContent = "Updated " + when.toLocaleString(undefined, {
         weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"
-      }) + ", refreshed every Saturday morning. Career pages are scanned daily.";
+      }) + ". Refreshed every Saturday morning.";
     }
     render();
   }
 
-  // exposed for tests
-  window.__geoJobs = { classify: classify };
-
   wire();
-  var getJson = function (url) {
-    return fetch(url, { cache: "no-store" }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
-  };
-  Promise.all([getJson("jobs.json"), getJson("manual_jobs.json").catch(function () { return null; })])
-    .then(function (res) { show(res[0], res[1]); })
+  fetch("jobs.json", { cache: "no-store" })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(show)
     .catch(function () {
       document.querySelector("table").hidden = true;
       var empty = $("empty");
